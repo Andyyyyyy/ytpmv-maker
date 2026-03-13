@@ -64,22 +64,15 @@ async function generateSilentAudioClip(duration, outputPath) {
 }
 
 // Generate a video clip (plays at 1x speed, just trimmed and optionally mirrored)
-async function generateVideoClip(sourceVideo, duration, flip, outputPath) {
-  const command = ffmpeg(sourceVideo)
-    .noAudio()
-    .videoFilters([
-      `fps=60`, // Force exactly 60fps
-      ...(flip ? ['hflip'] : [])
-    ])
-    .duration(duration)
-    .outputOptions(['-c:v libx264', '-pix_fmt yuv420p', '-r 60']); // Ensure standard output format
-
-  return runFfmpeg(command.save(outputPath));
+async function generateVideoClip(sourceVideo, frames, flip, outputPath) {
+  const flipFilter = flip ? ",hflip" : "";
+  const filterGraph = `fps=60,scale=1280:720,setsar=1${flipFilter}`;
+  return runFfmpegRaw(`ffmpeg -y -stream_loop -1 -i "${sourceVideo}" -an -vf "${filterGraph}" -frames:v ${frames} -c:v libx264 -g 1 -keyint_min 1 -profile:v high -level 4.0 -video_track_timescale 60000 -pix_fmt yuv420p -r 60 "${outputPath}"`);
 }
 
 // Generate a black video clip for gaps
-async function generateBlackVideoClip(duration, outputPath) {
-  return runFfmpegRaw(`ffmpeg -y -f lavfi -i "color=c=black:s=1920x1080:r=60" -t ${duration} -c:v libx264 -pix_fmt yuv420p -r 60 "${outputPath}"`);
+async function generateBlackVideoClip(frames, outputPath) {
+  return runFfmpegRaw(`ffmpeg -y -f lavfi -i "color=c=black:s=1280x720:r=60" -frames:v ${frames} -c:v libx264 -g 1 -keyint_min 1 -profile:v high -level 4.0 -video_track_timescale 60000 -pix_fmt yuv420p -r 60 "${outputPath}"`);
 }
 
 // Stitch a list of files together using the concat demuxer
@@ -96,12 +89,9 @@ async function concatFiles(fileList, outputPath, isVideo) {
     .inputOptions(['-f concat', '-safe 0']);
 
   if (isVideo) {
-    // Re-encoding the concatenated sequence guarantees VLC won't freak out over missing keyframes or timestamp gaps
+    // Directly stream-copy the concatenated TS packets. Decoding them during concat demuxing causes NAL corruption.
     command.outputOptions([
-      '-c:v libx264',
-      '-preset ultrafast',
-      '-pix_fmt yuv420p',
-      '-r 60'
+      '-c:v copy'
     ]);
   } else {
     // Re-encode audio to ensure smooth timeline (sample-accurate WAV)
@@ -115,18 +105,7 @@ async function concatFiles(fileList, outputPath, isVideo) {
 
 // Multiplex (combine) an audio-only file and a video-only file together
 async function muxAudioVideo(audioPath, videoPath, outputPath) {
-  return runFfmpeg(ffmpeg()
-    .input(videoPath)
-    .input(audioPath)
-    .outputOptions([
-      '-c:v copy',
-      '-c:a aac', // Final encode to compressed format
-      '-b:a 192k',
-      '-movflags +faststart', // Ensure proper moov atom placement for standard players
-      '-shortest' // Ensure they end exactly at the same time
-    ])
-    .save(outputPath)
-  );
+  return runFfmpegRaw(`ffmpeg -y -i "${videoPath}" -i "${audioPath}" -c:v copy -c:a aac -b:a 192k -movflags +faststart -map 0:v:0 -map 1:a:0 -shortest "${outputPath}"`);
 }
 
 // Primary orchestrator
@@ -207,25 +186,51 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
   }
 
   if (!audioOnly) {
-    // TODO: implement an independent video timeline generator
-    // For now, temporarily mirror the audio timeline to prevent video crashes
-    const videoTimelineEvents = audioTimelineEvents; 
-    
+    const FPS = 60;
+    const videoTimelineEvents = [];
+    let currentFrame = 0;
+
+    let flipIdx = 0;
+
+    for (let i = 0; i < sortedNotes.length; i++) {
+      const note = sortedNotes[i];
+      if (note.time >= maxDuration) break;
+
+      const nextNoteTime = (i + 1 < sortedNotes.length) ? sortedNotes[i + 1].time : (note.time + note.duration);
+      const targetEndTime = Math.min(nextNoteTime, maxDuration);
+
+      const endFrame = Math.round(targetEndTime * FPS);
+      const frames = endFrame - currentFrame;
+
+      if (frames > 0) {
+        videoTimelineEvents.push({
+          type: 'note',
+          frames: frames,
+          flip: (flipIdx % 2 === 1)
+        });
+        currentFrame = endFrame;
+      }
+      flipIdx++;
+    }
+
+    console.log(videoTimelineEvents);
+    console.log(`Calculated ${videoTimelineEvents.length} distinct video events.`);
+
     for (let i = 0; i < videoTimelineEvents.length; i++) {
-       const event = videoTimelineEvents[i];
-       const vPath = path.join(tempDir, `video_${String(i).padStart(4, '0')}.mp4`);
-   
-       if (event.type === 'rest') {
-         await generateBlackVideoClip(event.duration, vPath);
-       } else {
-         await generateVideoClip(sourceVideo, event.duration, event.flip, vPath);
-       }
-   
-       videoFiles.push(vPath);
-       // Simple progress logging
-       if ((i + 1) % 10 === 0 || i === videoTimelineEvents.length - 1) {
-         console.log(`Generated video slice ${i + 1}/${videoTimelineEvents.length}`);
-       }
+      const event = videoTimelineEvents[i];
+      const vPath = path.join(tempDir, `video_${String(i).padStart(4, '0')}.ts`);
+
+      if (event.type === 'rest') {
+        await generateBlackVideoClip(event.frames, vPath);
+      } else {
+        await generateVideoClip(sourceVideo, event.frames, event.flip, vPath);
+      }
+
+      videoFiles.push(vPath);
+      // Simple progress logging
+      if ((i + 1) % 10 === 0 || i === videoTimelineEvents.length - 1) {
+        console.log(`Generated video slice ${i + 1}/${videoTimelineEvents.length}`);
+      }
     }
   }
 
@@ -243,7 +248,7 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
   }
 
   console.log('Concatenating video timeline...');
-  const finalVideo = path.join(tempDir, 'final_video.mp4');
+  const finalVideo = path.join(tempDir, 'final_video.ts');
   await concatFiles(videoFiles, finalVideo, true);
 
   console.log('Muxing final result...');

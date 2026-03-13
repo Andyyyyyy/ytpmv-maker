@@ -23,7 +23,7 @@ track.addNote({ midi: 65, time: 2.0, duration: 0.5 });
 fs.writeFileSync('input.mid', new Buffer.from(midi.toArray()));
 
 console.log("Generating sample Video (2 seconds, 60fps, C4 beep)...");
-execSync('ffmpeg -y -f lavfi -i "color=c=blue:s=1280x720:d=2:r=60" -f lavfi -i "sine=frequency=261.63:duration=2" -c:v libx264 -c:a aac -pix_fmt yuv420p input.mp4');
+execSync('ffmpeg -y -f lavfi -i "nullsrc=s=1280x720:d=2:r=60,geq=r=255*(X/W):g=0:b=255*(1-X/W)" -f lavfi -i "sine=frequency=261.63:duration=2" -c:v libx264 -c:a aac -pix_fmt yuv420p input.mp4');
 
 console.log("Samples generated!");
 
