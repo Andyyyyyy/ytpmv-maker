@@ -140,11 +140,11 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
   // Calculate continuous timeline events safely avoiding overlaps
   // If there's an initial delay in the MIDI, we keep exactly ONE rest at the beginning
   // to maintain absolute mathematical sync with the song's timeline.
-  const timelineEvents = [];
+  const audioTimelineEvents = [];
   if (sortedNotes.length > 0 && sortedNotes[0].time > 0) {
     let initialRest = Math.min(sortedNotes[0].time, maxDuration);
     if (initialRest > 0.001) {
-      timelineEvents.push({ type: 'rest', duration: initialRest });
+      audioTimelineEvents.push({ type: 'rest', duration: initialRest });
     }
   }
 
@@ -169,7 +169,7 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
       // The audio sound itself shouldn't exceed the clip duration or its original note duration
       let soundDuration = Math.min(note.duration, clipDuration);
 
-      timelineEvents.push({
+      audioTimelineEvents.push({
         type: 'note',
         duration: clipDuration,
         soundDuration: soundDuration,
@@ -181,34 +181,51 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
   }
 
   // --- Generation Phase ---
-  console.log(`Calculated ${timelineEvents.length} events (notes and rests).`);
-
-  console.log(timelineEvents);
+  console.log(`Calculated ${audioTimelineEvents.length} audio events.`);
 
   console.log("Generating media slices...");
 
   const audioFiles = [];
   const videoFiles = [];
 
-  for (let i = 0; i < timelineEvents.length; i++) {
-    const event = timelineEvents[i];
+  for (let i = 0; i < audioTimelineEvents.length; i++) {
+    const event = audioTimelineEvents[i];
     const aPath = path.join(tempDir, `audio_${String(i).padStart(4, '0')}.wav`);
-    const vPath = path.join(tempDir, `video_${String(i).padStart(4, '0')}.mp4`);
 
     if (event.type === 'rest') {
       await generateSilentAudioClip(event.duration, aPath);
-      if (!audioOnly) await generateBlackVideoClip(event.duration, vPath);
     } else {
       await generateAudioClip(sourceVideo, event.pitchOffset, event.soundDuration, event.duration, aPath);
-      if (!audioOnly) await generateVideoClip(sourceVideo, event.duration, event.flip, vPath);
     }
 
     audioFiles.push(aPath);
-    if (!audioOnly) videoFiles.push(vPath);
 
     // Simple progress logging
-    if ((i + 1) % 10 === 0 || i === timelineEvents.length - 1) {
-      console.log(`Generated slice ${i + 1}/${timelineEvents.length}`);
+    if ((i + 1) % 10 === 0 || i === audioTimelineEvents.length - 1) {
+      console.log(`Generated audio slice ${i + 1}/${audioTimelineEvents.length}`);
+    }
+  }
+
+  if (!audioOnly) {
+    // TODO: implement an independent video timeline generator
+    // For now, temporarily mirror the audio timeline to prevent video crashes
+    const videoTimelineEvents = audioTimelineEvents; 
+    
+    for (let i = 0; i < videoTimelineEvents.length; i++) {
+       const event = videoTimelineEvents[i];
+       const vPath = path.join(tempDir, `video_${String(i).padStart(4, '0')}.mp4`);
+   
+       if (event.type === 'rest') {
+         await generateBlackVideoClip(event.duration, vPath);
+       } else {
+         await generateVideoClip(sourceVideo, event.duration, event.flip, vPath);
+       }
+   
+       videoFiles.push(vPath);
+       // Simple progress logging
+       if ((i + 1) % 10 === 0 || i === videoTimelineEvents.length - 1) {
+         console.log(`Generated video slice ${i + 1}/${videoTimelineEvents.length}`);
+       }
     }
   }
 
