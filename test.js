@@ -35,7 +35,7 @@ async function runVerification() {
 
   console.log(`Generating clip for first note (Pitch offset: ${pitchOffset}, Target Duration: ${targetDuration}s)...`);
   
-  await generateAudioClip('input.mp4', pitchOffset, targetDuration, testOutputPath);
+  await generateAudioClip('input.mp4', pitchOffset, targetDuration, targetDuration, testOutputPath);
   
   // Use ffprobe to get the exact duration of the generated file
   const probeCmd = `ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "${testOutputPath}"`;

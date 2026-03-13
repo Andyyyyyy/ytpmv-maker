@@ -23,7 +23,7 @@ function getTempDir() {
 }
 
 // Generate a single note's audio clip shifted in pitch, padded to exact length
-async function generateAudioClip(sourceVideo, pitchOffset, duration, outputPath) {
+async function generateAudioClip(sourceVideo, pitchOffset, soundDuration, clipDuration, outputPath) {
   const speedMultiplier = Math.pow(2, pitchOffset / 12);
 
   // We use asetrate to change sample rate (pitch + speed).
@@ -34,10 +34,12 @@ async function generateAudioClip(sourceVideo, pitchOffset, duration, outputPath)
   // but we also use `-t` on the OUTPUT to strictly guarantee the final duration
   // since asetrate modifies lengths.
 
-  // The amount of source audio needed to produce `duration` seconds of pitched audio:
-  const sourceDurationNeeded = duration * speedMultiplier;
+  // The amount of source audio needed to produce `soundDuration` seconds of pitched audio:
+  const sourceDurationNeeded = soundDuration * speedMultiplier;
 
-  return runFfmpegRaw(`ffmpeg -y -t ${sourceDurationNeeded} -i "${sourceVideo}" -vn -af "asetrate=${newSampleRate},aresample=44100" -t ${duration} -c:a pcm_s16le "${outputPath}"`);
+  // Utilize `apad` to add infinite silence to the audio IF it ends before `clipDuration`,
+  // then brutally truncate the stream exactly at `clipDuration`.
+  return runFfmpegRaw(`ffmpeg -y -t ${sourceDurationNeeded} -i "${sourceVideo}" -vn -af "asetrate=${newSampleRate},aresample=44100,apad" -t ${clipDuration} -c:a pcm_s16le "${outputPath}"`);
 }
 
 const { exec } = require('child_process');
@@ -154,19 +156,23 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
     // Ignore notes that haven't started before the cutoff
     if (note.time >= maxDuration) break;
 
-    // Disregard native durations. Force each note to sustain EXACTLY until the next note hits.
+    // Timeline position: Disregard native durations for the timeline clip constraint. Force each clip to touch the next note.
     const nextNoteTime = (i + 1 < sortedNotes.length) ? sortedNotes[i + 1].time : (note.time + note.duration);
-    let actualDuration = nextNoteTime - note.time;
+    let clipDuration = nextNoteTime - note.time;
 
-    // Crop if we hit the limit
-    if (note.time + actualDuration > maxDuration) {
-      actualDuration = maxDuration - note.time;
+    // Crop if we hit the user's overall cutoff limit
+    if (note.time + clipDuration > maxDuration) {
+      clipDuration = maxDuration - note.time;
     }
 
-    if (actualDuration > 0.001) {
+    if (clipDuration > 0.001) {
+      // The audio sound itself shouldn't exceed the clip duration or its original note duration
+      let soundDuration = Math.min(note.duration, clipDuration);
+
       timelineEvents.push({
         type: 'note',
-        duration: actualDuration,
+        duration: clipDuration,
+        soundDuration: soundDuration,
         pitchOffset: note.midi - basePitch,
         flip: (flipCounter % 2 === 1) // Alternate cleanly even if we skip chord zeros
       });
@@ -193,7 +199,7 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
       await generateSilentAudioClip(event.duration, aPath);
       if (!audioOnly) await generateBlackVideoClip(event.duration, vPath);
     } else {
-      await generateAudioClip(sourceVideo, event.pitchOffset, event.duration, aPath);
+      await generateAudioClip(sourceVideo, event.pitchOffset, event.soundDuration, event.duration, aPath);
       if (!audioOnly) await generateVideoClip(sourceVideo, event.duration, event.flip, vPath);
     }
 
