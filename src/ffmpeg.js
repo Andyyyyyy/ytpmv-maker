@@ -63,16 +63,39 @@ async function generateSilentAudioClip(duration, outputPath) {
   return runFfmpegRaw(`ffmpeg -y -f lavfi -i anullsrc=r=44100 -t ${duration} -c:a pcm_s16le "${outputPath}"`);
 }
 
+// Helper to get video dimensions
+function getVideoDimensions(sourceVideo) {
+  return new Promise((resolve) => {
+    ffmpeg.ffprobe(sourceVideo, (err, metadata) => {
+      if (err) {
+        console.warn('Could not probe video, defaulting to 1280x720');
+        return resolve({ width: 1280, height: 720 });
+      }
+      const videoStream = metadata.streams.find(s => s.codec_type === 'video');
+      if (videoStream && videoStream.width && videoStream.height) {
+        let w = videoStream.width;
+        let h = videoStream.height;
+        // Ensure even dimensions for yuv420p
+        if (w % 2 !== 0) w -= 1;
+        if (h % 2 !== 0) h -= 1;
+        resolve({ width: w, height: h });
+      } else {
+        resolve({ width: 1280, height: 720 });
+      }
+    });
+  });
+}
+
 // Generate a video clip (plays at 1x speed, just trimmed and optionally mirrored)
-async function generateVideoClip(sourceVideo, frames, flip, outputPath) {
+async function generateVideoClip(sourceVideo, frames, flip, outputPath, width = 1280, height = 720) {
   const flipFilter = flip ? ",hflip" : "";
-  const filterGraph = `fps=60,scale=1280:720,setsar=1${flipFilter}`;
+  const filterGraph = `fps=60,scale=${width}:${height},setsar=1${flipFilter}`;
   return runFfmpegRaw(`ffmpeg -y -stream_loop -1 -i "${sourceVideo}" -an -vf "${filterGraph}" -frames:v ${frames} -c:v libx264 -g 1 -keyint_min 1 -profile:v high -level 4.0 -video_track_timescale 60000 -pix_fmt yuv420p -r 60 "${outputPath}"`);
 }
 
 // Generate a black video clip for gaps
-async function generateBlackVideoClip(frames, outputPath) {
-  return runFfmpegRaw(`ffmpeg -y -f lavfi -i "color=c=black:s=1280x720:r=60" -frames:v ${frames} -c:v libx264 -g 1 -keyint_min 1 -profile:v high -level 4.0 -video_track_timescale 60000 -pix_fmt yuv420p -r 60 "${outputPath}"`);
+async function generateBlackVideoClip(frames, outputPath, width = 1280, height = 720) {
+  return runFfmpegRaw(`ffmpeg -y -f lavfi -i "color=c=black:s=${width}x${height}:r=60" -frames:v ${frames} -c:v libx264 -g 1 -keyint_min 1 -profile:v high -level 4.0 -video_track_timescale 60000 -pix_fmt yuv420p -r 60 "${outputPath}"`);
 }
 
 // Stitch a list of files together using the concat demuxer
@@ -112,6 +135,12 @@ async function muxAudioVideo(audioPath, videoPath, outputPath) {
 async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly = false, maxDuration = Infinity) {
   const tempDir = getTempDir();
   console.log(`Working in temporary directory: ${tempDir}`);
+
+  let dim = { width: 1280, height: 720 };
+  if (!audioOnly) {
+    dim = await getVideoDimensions(sourceVideo);
+    console.log(`Using source video dimensions: ${dim.width}x${dim.height}`);
+  }
 
   // Sort notes by start time just to be safe
   const sortedNotes = notes.sort((a, b) => a.time - b.time);
@@ -221,9 +250,9 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
       const vPath = path.join(tempDir, `video_${String(i).padStart(4, '0')}.ts`);
 
       if (event.type === 'rest') {
-        await generateBlackVideoClip(event.frames, vPath);
+        await generateBlackVideoClip(event.frames, vPath, dim.width, dim.height);
       } else {
-        await generateVideoClip(sourceVideo, event.frames, event.flip, vPath);
+        await generateVideoClip(sourceVideo, event.frames, event.flip, vPath, dim.width, dim.height);
       }
 
       videoFiles.push(vPath);
