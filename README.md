@@ -1,12 +1,13 @@
 # ytpmv-maker
+A Node.js command-line tool for automatically generating YTPMV (YouTube Poop Music Videos) or MAD videos. It takes a short source video and a target MIDI file, and automatically pitch-shifts and sequences the source video to match the notes of a specified MIDI track.
 
 ## Demo
 
 ⚠️ Video containts flashing imagery.
+ 
+![Demo Output](https://github.com/Andyyyyyy/ytpmv-maker/raw/refs/heads/master/docs/assets/demo.mp4)
 
-<video src="./docs/assets/demo.mp4" controls="controls" style="max-width: 100%;"></video>
-
-A Node.js command-line tool for automatically generating YTPMV (YouTube Poop Music Videos) or MAD videos. It takes a short source video and a target MIDI file, and automatically pitch-shifts and sequences the source video to match the notes of a specified MIDI track.
+ 
 
 ## Prerequisites
 
