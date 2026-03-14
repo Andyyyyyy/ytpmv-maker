@@ -242,7 +242,7 @@ async function generateMAD(sourceVideo, notes, basePitch, finalOutput, audioOnly
       flipIdx++;
     }
 
-    console.log(videoTimelineEvents);
+    // console.log(videoTimelineEvents);
     console.log(`Calculated ${videoTimelineEvents.length} distinct video events.`);
 
     for (let i = 0; i < videoTimelineEvents.length; i++) {
